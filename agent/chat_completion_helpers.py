@@ -1859,7 +1859,15 @@ def _update_fallback_context_compressor(agent) -> None:
         revalidate_compression_feasibility(agent)
 
 
-def _reresolve_fallback_reasoning_config(agent) -> None:
+def _fallback_reasoning_config(fallback_entry: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Return the full reasoning mapping or reasoning_effort shortcut for an entry."""
+    reasoning = fallback_entry.get("reasoning")
+    if isinstance(reasoning, dict) and reasoning:
+        return dict(reasoning)
+    return parse_reasoning_effort(fallback_entry.get("reasoning_effort"))
+
+
+def _reresolve_fallback_reasoning_config(agent, fallback_entry: dict) -> None:
     """Per-model override > global reasoning_effort (YAML False = disabled); a config load
     failure keeps the current reasoning_config rather than killing the swap."""
     try:
@@ -1867,7 +1875,11 @@ def _reresolve_fallback_reasoning_config(agent) -> None:
         # because a config load failure must not kill the swap.
         from hermes_cli.config import load_config
         from hermes_constants import resolve_reasoning_config
-        agent.reasoning_config = resolve_reasoning_config(load_config() or {}, agent.model)
+        override = _fallback_reasoning_config(fallback_entry)
+        agent.reasoning_config = (
+            override if override is not None
+            else resolve_reasoning_config(load_config() or {}, agent.model)
+        )
         logger.info("Fallback %s: reasoning_config resolved: %s", agent.model, agent.reasoning_config)
     except Exception as _reasoning_err:
         logger.debug("Failed to resolve reasoning_config for fallback %s; keeping current: %s", agent.model, _reasoning_err)
@@ -2000,7 +2012,7 @@ def try_activate_fallback(agent, reason: "FailoverReason | None" = None) -> bool
                 provider=fb_provider, base_url=fb_base_url, api_mode=fb_api_mode, model=fb_model)
             agent._ensure_lmstudio_runtime_loaded()  # LM Studio: preload before probing context length
             _update_fallback_context_compressor(agent)
-            _reresolve_fallback_reasoning_config(agent)
+            _reresolve_fallback_reasoning_config(agent, fb)
             _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
             rewrite_prompt_model_identity(agent, fb_model, fb_provider)
 
