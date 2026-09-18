@@ -12,6 +12,7 @@ Verifies that:
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from run_agent import AIAgent
 
@@ -205,14 +206,15 @@ class TestRestorePrimaryRuntime:
             "fallback anthropic/claude-sonnet-4 via openrouter is no longer active."
         ]
 
-    def test_restores_primary_reasoning_config(self):
+    @pytest.mark.parametrize("primary_reasoning", [None, {"enabled": True, "effort": "medium"}])
+    def test_restores_primary_reasoning_config(self, primary_reasoning):
         agent = _make_agent(
             fallback_model={
                 "provider": "openrouter",
                 "model": "anthropic/claude-sonnet-4",
                 "reasoning_effort": "high",
             },
-            reasoning_config={"enabled": True, "effort": "medium"},
+            reasoning_config=primary_reasoning,
         )
         mock_client = _mock_resolve()
         with patch(
@@ -226,7 +228,7 @@ class TestRestorePrimaryRuntime:
         with patch("run_agent.OpenAI", return_value=MagicMock()):
             assert agent._restore_primary_runtime() is True
 
-        assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
+        assert agent.reasoning_config == primary_reasoning
 
     def test_does_not_label_temporary_model_restore_as_fallback_recovery(self):
         """`/model --once` reuses restore with no provider fallback lifecycle."""

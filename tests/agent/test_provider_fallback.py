@@ -428,6 +428,66 @@ class TestFallbackChainAdvancement:
 # ── Pool-rotation vs fallback gating (#11314) ────────────────────────────
 
 
+@pytest.mark.parametrize(
+    ("entry_config", "model_effort", "global_effort", "expected"),
+    [
+        ({"reasoning_effort": "max"}, "low", "medium", {"enabled": True, "effort": "max"}),
+        ({"reasoning": {"enabled": False}, "reasoning_effort": "max"}, "low", "medium", {"enabled": False}),
+        ({"reasoning_effort": False}, "high", "medium", {"enabled": False}),
+        ({}, "low", "medium", {"enabled": True, "effort": "low"}),
+        ({"reasoning_effort": "invalid"}, "low", "medium", {"enabled": True, "effort": "low"}),
+        ({"reasoning": {}, "reasoning_effort": "high"}, "low", "medium", {"enabled": True, "effort": "high"}),
+        ({"reasoning": {}}, None, "medium", {"enabled": True, "effort": "medium"}),
+        ({"reasoning": "max"}, None, False, {"enabled": False}),
+        ({"reasoning_effort": True}, None, None, {"enabled": True, "effort": "medium"}),
+        ({"reasoning_effort": None}, None, None, {"enabled": True, "effort": "medium"}),
+    ],
+)
+def test_fallback_reasoning_yaml_resolution_chain(entry_config, model_effort, global_effort, expected):
+    """Real YAML loader, provider/client resolution, activation and restore; no API calls."""
+    import yaml
+
+    from hermes_cli.config import load_config
+    from hermes_constants import get_hermes_home
+
+    config = {
+        "agent": {"reasoning_effort": global_effort, "reasoning_overrides": {"gpt-4o": model_effort}},
+        "fallback_providers": [
+            {"provider": "custom", "model": "gpt-4.1", "base_url": "https://fallback.invalid/v1",
+             "api_key": "test-key", "reasoning_effort": "xhigh"},
+            {"provider": "custom", "model": "gpt-4o", "base_url": "https://fallback.invalid/v1",
+             "api_key": "test-key", **entry_config},
+        ],
+    }
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    primary = {"enabled": True, "effort": "medium"}
+    agent = _make_agent(fallback_model=load_config()["fallback_providers"], reasoning_config=primary)
+
+    assert agent._try_activate_fallback() is True
+    assert agent.reasoning_config == {"enabled": True, "effort": "xhigh"}
+    assert agent._try_activate_fallback() is True
+    assert agent.model == "gpt-4o"
+    assert agent.reasoning_config == expected
+    assert agent._primary_runtime["reasoning_config"] == primary
+    assert agent._restore_primary_runtime() is True
+    assert agent.reasoning_config == primary
+
+
+@pytest.mark.parametrize("failure", ["config", "parser"])
+def test_fallback_reasoning_failure_does_not_leak_previous_override(failure):
+    primary = {"enabled": True, "effort": "medium"}
+    agent = _make_agent(reasoning_config=primary)
+    agent.reasoning_config = {"enabled": True, "effort": "max"}
+    target = (
+        "hermes_cli.config.load_config" if failure == "config"
+        else "agent.chat_completion_helpers.parse_reasoning_effort"
+    )
+    with patch(target, side_effect=ValueError("invalid configuration")):
+        chat_completion_helpers._reresolve_fallback_reasoning_config(agent, {})
+    assert agent.reasoning_config == primary
+    assert agent.reasoning_config is not agent._primary_runtime["reasoning_config"]
+
+
 def _pool(n_entries: int, has_available: bool = True):
     """Make a minimal credential-pool stand-in for rotation-room checks."""
     pool = MagicMock()
